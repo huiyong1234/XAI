@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>XAI Gomoku (졸업작품)</title>
+    <style>
+        body {
+            font-family: 'Noto Sans KR', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f0f0f0;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { color: #333; }
+        .game-container {
+            position: relative;
+            width: 600px;
+            height: 600px;
+            background-color: #e0c090;
+            border: 2px solid #5e4020;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2);
+        }
+        .board {
+            display: grid;
+            grid-template-columns: repeat(15, 1fr);
+            grid-template-rows: repeat(15, 1fr);
+            width: 100%;
+            height: 100%;
+            background-size: 100% 100%;
+            background-repeat: no-repeat;
+        }
+        .cell {
+            border: 1px solid rgba(0,0,0,0.1);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            cursor: pointer;
+            position: relative;
+        }
+        .cell::before {
+            content: ''; position: absolute; top: 50%; left: 0; width: 100%; height: 1px; background: #000; z-index: -1;
+        }
+        .cell::after {
+            content: ''; position: absolute; left: 50%; top: 0; width: 1px; height: 100%; background: #000; z-index: -1;
+        }
+        
+        /* 금수 위치 시각적 표시: 반투명한 빨간 X */
+        .cell.forbidden {
+            cursor: not-allowed;
+        }
+        .cell.forbidden::before, .cell.forbidden::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 15%;
+            width: 70%;
+            height: 3px;
+            background-color: #c00;
+            opacity: 0.5;
+            transform-origin: center;
+             /* 기존 선 위에 오도록 z-index 설정 */
+            z-index: 5;
+        }
+        .cell.forbidden::before {
+             transform: translate(0, -50%) rotate(45deg);
+        }
+        .cell.forbidden::after {
+             transform: translate(0, -50%) rotate(-45deg);
+        }
+
+        .stone {
+            width: 80%;
+            height: 80%;
+            border-radius: 50%;
+            box-shadow: 2px 2px 2px rgba(0,0,0,0.3);
+            position: relative;
+            z-index: 10; /* 돌이 금수 표시보다 위에 오도록 설정 */
+        }
+        .stone.black { background: radial-gradient(circle at 30% 30%, #555, #000); }
+        .stone.white { background: radial-gradient(circle at 30% 30%, #fff, #ddd); }
+
+        .controls { margin-top: 20px; text-align: center; }
+        button {
+            padding: 10px 20px; font-size: 16px; cursor: pointer;
+            background-color: #333; color: white; border: none; border-radius: 5px;
+        }
+        button:hover { background-color: #555; }
+        #status { margin-top: 10px; font-weight: bold; color: #d00; }
+        
+        .last-move::after {
+            content: ''; width: 30%; height: 30%; background-color: red;
+            border-radius: 50%; position: absolute;
+        }
+    </style>
+</head>
+<body>
+    <h1>XAI 오목: AI는 왜 거기에 두었을까?</h1>
+    <div class="game-container">
+        <div class="board" id="board"></div>
+    </div>
+    <div class="controls">
+        <button onclick="toggleHeatmap()">🔴 AI 생각(Heatmap) 켜기/끄기</button>
+        <button onclick="location.reload()">🔄 게임 다시하기</button>
+        <div id="status">내 차례입니다. (흑돌)</div>
+    </div>
+
+    <script>
+        const boardEl = document.getElementById('board');
+        const statusEl = document.getElementById('status');
+        let isMyTurn = true;
+        let gameEnded = false;
+        let lastHeatmapUrl = '';
+        let isHeatmapOn = true;
+
+        for (let y = 0; y < 15; y++) {
+            for (let x = 0; x < 15; x++) {
+                const cell = document.createElement('div');
+                cell.classList.add('cell');
+                cell.dataset.x = x;
+                cell.dataset.y = y;
+                cell.onclick = () => onCellClick(x, y);
+                boardEl.appendChild(cell);
+            }
+        }
+        
+        async function updateForbiddenMovesDisplay() {
+            document.querySelectorAll('.cell.forbidden').forEach(cell => {
+                cell.classList.remove('forbidden');
+            });
+            try {
+                const response = await fetch('/forbidden_moves');
+                const data = await response.json();
+                if (data.forbidden) {
+                    data.forbidden.forEach(([y, x]) => {
+                        const cell = getCell(x, y);
+                        if (cell) cell.classList.add('forbidden');
+                    });
+                }
+            } catch (err) {
+                console.error("Failed to fetch forbidden moves:", err);
+            }
+        }
+
+        async function onCellClick(x, y) {
+            const cell = getCell(x, y);
+            if (!isMyTurn || gameEnded || cell.hasChildNodes() || cell.classList.contains('forbidden')) {
+                return;
+            }
+
+            placeStone(x, y, 'black');
+            isMyTurn = false;
+            statusEl.innerText = "AI가 생각 중입니다...";
+            boardEl.style.backgroundImage = 'none';
+
+            try {
+                const response = await fetch('/move', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ x, y })
+                });
+                const data = await response.json();
+
+                if (data.error) {
+                    alert(data.error);
+                    isMyTurn = true;
+                    statusEl.innerText = "내 차례입니다.";
+                    cell.innerHTML = '';
+                    updateForbiddenMovesDisplay(); // Re-calculate forbidden spots after a failed move
+                    return;
+                }
+
+                document.querySelectorAll('.cell.forbidden').forEach(cell => {
+                    cell.classList.remove('forbidden');
+                });
+
+                if (data.win === 1) {
+                    endGame(data.win);
+                    return;
+                }
+
+                if (data.ai_move) {
+                    placeStone(data.ai_move[0], data.ai_move[1], 'white');
+                    if (data.heatmap) {
+                        lastHeatmapUrl = `url('data:image/png;base64,${data.heatmap}')`;
+                        if (isHeatmapOn) {
+                            boardEl.style.backgroundImage = lastHeatmapUrl;
+                        }
+                    }
+
+                    if (data.win) {
+                        endGame(data.win);
+                    } else {
+                        isMyTurn = true;
+                        statusEl.innerText = "내 차례입니다.";
+                        updateForbiddenMovesDisplay();
+                    }
+                }
+            } catch (err) {
+                console.error(err);
+                alert("서버 오류 발생! 페이지를 새로고침합니다.");
+                location.reload();
+            }
+        }
+
+        function placeStone(x, y, color) {
+            const cell = getCell(x, y);
+            const stone = document.createElement('div');
+            stone.classList.add('stone', color);
+            cell.appendChild(stone);
+            
+            document.querySelectorAll('.last-move').forEach(el => el.classList.remove('last-move'));
+            stone.classList.add('last-move');
+        }
+
+        function getCell(x, y) {
+            return boardEl.children[y * 15 + x];
+        }
+
+        function toggleHeatmap() {
+            isHeatmapOn = !isHeatmapOn;
+            if (isHeatmapOn) {
+                boardEl.style.backgroundImage = lastHeatmapUrl;
+            } else {
+                boardEl.style.backgroundImage = 'none';
+            }
+        }
+
+        function endGame(winner) {
+            gameEnded = true;
+            let msg = winner === 1 ? "🎉 당신의 승리입니다!" : "🤖 AI의 승리입니다!";
+            statusEl.innerText = msg;
+            document.querySelectorAll('.cell.forbidden').forEach(cell => {
+                cell.classList.remove('forbidden');
+            });
+            setTimeout(() => alert(msg), 100);
+        }
+
+        document.addEventListener('DOMContentLoaded', updateForbiddenMovesDisplay);
+    </script>
+</body>
+</html>

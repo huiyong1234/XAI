@@ -1,0 +1,24 @@
+# Environments
+.env
+.venv
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Data files
+*.db
+*.pkl
+renju_data/
+
+# Logs
+*.log
+
+# Model files
+*.pth
+
+# IDE / Editor specific
+.vscode/
+.idea/
